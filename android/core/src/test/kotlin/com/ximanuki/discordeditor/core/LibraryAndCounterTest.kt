@@ -71,6 +71,24 @@ class LibraryAndCounterTest {
         }
 
         @Test
+        fun `decodes the library json written by the DiscordEditorMCP server`() {
+            // Produced by `python3 macos/scripts/mcp-e2e.py --save-library …` against the real MCP binary
+            // (library_save on a missing file seeds the starter templates, then adds the draft).
+            val fixture = javaClass.classLoader.getResource("mcp-library-v1.json")!!.readText()
+            val library = LibraryCodec.decode(fixture)
+            assertEquals(1, library.schemaVersion)
+            assertEquals(4, library.items.size)
+            assertEquals(Library.starterTemplates(fixedDate).map { it.content }, library.items.take(3).map { it.content })
+            val draft = library.items.last()
+            assertEquals(LibraryEntry.Kind.DRAFT, draft.kind)
+            assertEquals("Android 互換チェック用", draft.title)
+            assertEquals(listOf("互換"), draft.tags)
+            assertTrue(draft.pinned)
+            assertEquals("||ネタバレ|| と \u001B[31m赤\u001B[0m", draft.content)
+            assertEquals(fixture, LibraryCodec.encode(library))
+        }
+
+        @Test
         fun `Android-built library encodes exactly like macOS Library_swift`() {
             val ids = listOf("0F8E1A2B-3C4D-4E5F-8A9B-0C1D2E3F4A5B", "1A2B3C4D-5E6F-4A7B-8C9D-0E1F2A3B4C5D", "2B3C4D5E-6F7A-4B8C-9D0E-1F2A3B4C5D6E")
             val templates = Library.starterTemplates(fixedDate).mapIndexed { i, e -> e.copy(id = UUID.fromString(ids[i])) }
