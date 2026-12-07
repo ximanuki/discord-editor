@@ -516,7 +516,7 @@ object TimestampTag {
     const val MAX_ABS_SECONDS: Long = 8_640_000_000_000L
     val SAFE_RANGE: LongRange = -MAX_ABS_SECONDS..MAX_ABS_SECONDS
 
-    // ASCII digits only, matching the parser (no UNICODE_CHARACTER_CLASS).
+    // ASCII digits only, matching the parser; no Pattern flags (see docs/ANDROID-REGEX-AUDIT.md).
     private val tagPattern = Pattern.compile("<t:-?[0-9]+(?::[tTdDfFR])?>")
 
     fun make(unix: Long, style: TimestampStyle): String = "<t:$unix:${style.code}>"

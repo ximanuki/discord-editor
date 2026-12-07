@@ -211,8 +211,9 @@ object CodeBlockFormatter {
 data class MaskedLink(val label: String, val url: String, val range: Range16)
 
 object LinkFormatter {
-    private val webUrl = Regex("^(?i)(https?)://([^/?#\\s]+)(.*)$")
-    // No Pattern flags: Android's ICU-backed regex rejects UNICODE_CHARACTER_CLASS at compile time
+    // Explicit ASCII case variants instead of (?i), and \p{Z} next to \s, so ART (ICU) and the desktop JVM agree.
+    private val webUrl = Regex("^([hH][tT][tT][pP][sS]?)://([^/?#\\s\\p{Z}]+)(.*)$")
+    // No Pattern flags: Android's ICU-backed regex rejects the Unicode character-class flag at compile time
     // (crashed on launch). \p{Z} explicitly stops the URL at Unicode spaces such as U+3000.
     internal val maskedLinkPattern: java.util.regex.Pattern = java.util.regex.Pattern.compile(
         """\[([^\[\]\n]*)\]\((<?https?://[^\s\p{Z})]+>?)\)""",

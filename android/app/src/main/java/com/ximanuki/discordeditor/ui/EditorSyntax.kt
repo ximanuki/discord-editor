@@ -22,8 +22,10 @@ class EditorSyntaxTransformation(
     private val timestamp: Color = Color(0xFF5FB3F9),
     private val escape: Color = Color(0xFFE17FB5),
 ) : VisualTransformation {
-    private val inlineMarkers = Regex("""\*\*\*|\*\*|__|~~|\|\||(?<![\\*\p{L}\p{N}_])\*(?=\S)|(?<=\S)\*(?![*\p{L}\p{N}_])|`+""")
-    private val linePrefix = Regex("""(?m)^(?:(?:>>> |> )?(?:#{1,3} |-# |- |\* |\d{1,9}\. )|>>> |> )""")
+    // Only the MULTILINE inline flag is used: Android's ICU regex rejects some flags (docs/ANDROID-REGEX-AUDIT.md). [^\s\p{Z}] and
+    // [0-9] instead of \S and \d keep whitespace / digit matching identical on ART (ICU) and the desktop JVM.
+    private val inlineMarkers = Regex("""\*\*\*|\*\*|__|~~|\|\||(?<![\\*\p{L}\p{N}_])\*(?=[^\s\p{Z}])|(?<=[^\s\p{Z}])\*(?![*\p{L}\p{N}_])|`+""")
+    private val linePrefix = Regex("""(?m)^(?:(?:>>> |> )?(?:#{1,3} |-# |- |\* |[0-9]{1,9}\. )|>>> |> )""")
     private val timestampTag = Regex("""<t:(-?[0-9]+)(?::[tTdDfFR])?>""")
     private val linkTail = Regex("""\]\((<?https?://[^\s\p{Z})]+>?)\)""")
     private val fence = Regex("""(?m)^```[\p{L}\p{N}_+-]*$""")
