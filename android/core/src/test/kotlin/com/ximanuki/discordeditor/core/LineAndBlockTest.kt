@@ -184,16 +184,46 @@ class LineAndBlockTest {
             assertEquals("https://old.dev", LinkFormatter.link("前\u3000[ラベル](https://old.dev)", EditorSelection.caret(4))?.url)
         }
 
+        /**
+         * Static scan of every Android main source (`:core` and `:app`).
+         *
+         * Why a source scan: this suite runs on the desktop JVM (OpenJDK `java.util.regex`), which accepts
+         * `UNICODE_CHARACTER_CLASS`, `CANON_EQ` and the embedded `(?U)` flag. Android's ART runtime compiles
+         * `java.util.regex.Pattern` with ICU instead and throws `IllegalArgumentException` for them — the
+         * launch crash once caused by `LinkFormatter`. A JVM test therefore cannot reproduce that failure;
+         * banning the flags at the source level (plus the Robolectric reflection test in `:app`,
+         * see docs/ANDROID-REGEX-AUDIT.md) is what keeps it from coming back.
+         */
         @Test
         fun `no ICU-incompatible regex flags remain in Android main sources`() {
             val roots = listOf(java.io.File("src/main"), java.io.File("../app/src/main"))
             roots.forEach { assertTrue(it.isDirectory, "missing source root ${it.absolutePath}") }
-            val banned = listOf("Pattern.UNICODE_CHARACTER_CLASS", "Pattern.CANON_EQ", "(?U)")
-            val offenders = roots.flatMap { root ->
-                root.walkTopDown().filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
-                    .flatMap { file -> banned.filter { it in file.readText() }.map { "${file.path}: $it" } }
+            val bannedTokens = listOf("UNICODE_CHARACTER_CLASS", "CANON_EQ", "RegexOption.CANON_EQ")
+            // `(?U)` alone or combined with other inline flags: `(?iU)`, `(?mU)`, `(?U-i)`, `(?-iU)` …
+            val embeddedUnicodeFlag = Regex("""\(\?[idmsuxa-zA-Z-]*U""")
+            val files = roots.flatMap { root ->
+                root.walkTopDown().filter { it.isFile && (it.extension == "kt" || it.extension == "java") }.toList()
+            }
+            assertTrue(files.size >= 20, "expected the :core and :app sources, found ${files.size} files")
+            val offenders = files.flatMap { file ->
+                file.readLines().withIndex().flatMap { (index, line) ->
+                    val where = "${file.path}:${index + 1}"
+                    bannedTokens.filter { it in line }.map { "$where: $it" } +
+                        embeddedUnicodeFlag.findAll(line).map { "$where: ${it.value}" }.toList()
+                }
             }
             assertEquals(emptyList(), offenders)
+        }
+
+        @Test
+        fun `embedded Unicode flag detector catches combined inline flags`() {
+            val embeddedUnicodeFlag = Regex("""\(\?[idmsuxa-zA-Z-]*U""")
+            listOf("(?U)\\w", "(?iU)x", "(?mU)^a", "(?U-i)b", "(?-iU)c", "(?imsxU)d").forEach {
+                assertTrue(embeddedUnicodeFlag.containsMatchIn(it), it)
+            }
+            listOf("(?i)x", "(?m)^a", "(?:abc)", "(?<![a])b", "(?=x)", "(?<name>y)", "\\p{Lu}").forEach {
+                assertFalse(embeddedUnicodeFlag.containsMatchIn(it), it)
+            }
         }
 
         @Test

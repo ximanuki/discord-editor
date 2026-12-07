@@ -231,7 +231,10 @@ open class LibraryStore(val file: File) {
  * (`JSONEncoder` with `.prettyPrinted, .sortedKeys, .withoutEscapingSlashes` and `.iso8601` dates).
  */
 object LibraryCodec {
-    private val isoDate = Regex("""^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$""")
+    // ASCII [0-9], not \d: Android's ICU engine treats \d as any Unicode decimal digit (see docs/ANDROID-REGEX-AUDIT.md).
+    private val isoDate = Regex("""^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})$""")
+    /** `+0900` → `+09:00` before [OffsetDateTime.parse]. A field (not a local) so the regex audit test sees it. */
+    private val compactOffset = Regex("""([+-][0-9]{2})([0-9]{2})$""")
     private val secondsFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT).withZone(ZoneOffset.UTC)
     private val millisFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).withZone(ZoneOffset.UTC)
 
@@ -353,7 +356,7 @@ object LibraryCodec {
     /** ISO 8601 with or without fractional seconds, `Z` or a numeric offset. */
     fun parseDate(value: String): Instant {
         if (!isoDate.matches(value)) throw LibraryException.Malformed("invalid ISO8601 date: $value")
-        val normalized = Regex("""([+-]\d{2})(\d{2})$""").replace(value) { "${it.groupValues[1]}:${it.groupValues[2]}" }
+        val normalized = compactOffset.replace(value) { "${it.groupValues[1]}:${it.groupValues[2]}" }
         return try {
             OffsetDateTime.parse(normalized, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant()
         } catch (e: Exception) {
