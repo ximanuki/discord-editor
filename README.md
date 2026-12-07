@@ -197,7 +197,7 @@ Discord の入力欄は小さく、お知らせや長文を書いていると記
 
 ```bash
 cd macos
-swift test                    # 単体テスト（Core 125 件 + MCP 40 件）を実行
+swift test                    # 単体テスト（Core 125 件 + MCP 45 件）を実行
 ./scripts/build-app.sh        # macos/dist/Discord Editor.app を作成（アドホック署名、既定バージョン 0.2.0）
 open "dist/Discord Editor.app"
 

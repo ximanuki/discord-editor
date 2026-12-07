@@ -156,6 +156,24 @@ def main() -> int:
         _, is_error, text = client.call("format_selection", {"text": "猫と猫", "command": "bold", "target": "猫"})
         check(is_error and "2 箇所" in text, "ambiguous target -> isError (text untouched)")
 
+        print("[UTF-16 grapheme boundaries]")
+
+        def rejected(name: str, arguments: dict) -> bool:
+            response = client.request("tools/call", {"name": name, "arguments": arguments})
+            return response.get("error", {}).get("code") == -32602
+
+        check(rejected("format_selection", {"text": "a😀b", "command": "bold", "start": 1, "end": 2}), "format_selection a😀b 1..2 -> -32602")
+        check(rejected("format_selection", {"text": "a😀b", "command": "bold", "start": 2, "end": 3}), "format_selection a😀b 2..3 -> -32602")
+        payload, is_error, _ = client.call("format_selection", {"text": "a😀b", "command": "bold", "start": 1, "end": 3})
+        check(not is_error and payload["text"] == "a**😀**b", "format_selection a😀b 1..3 -> a**😀**b", payload.get("text"))
+        check(rejected("apply_ansi_color", {"text": "a😀b", "foreground": "red", "start": 2, "end": 4}), "apply_ansi_color a😀b 2..4 -> -32602")
+        check(rejected("format_timestamp", {"unix": 0, "text": "a😀b", "start": 2}), "format_timestamp a😀b start=2 -> -32602")
+        payload, is_error, _ = client.call("format_timestamp", {"unix": 0, "text": "a😀b", "start": 3})
+        check(not is_error and payload["text"] == "a😀<t:0:F>b", "format_timestamp a😀b start=3 -> a😀<t:0:F>b", payload.get("text"))
+        check(rejected("format_selection", {"text": "a🇯🇵b", "command": "bold", "start": 3}), "flag a🇯🇵b start=3 -> -32602")
+        check(rejected("format_selection", {"text": "a👨\u200d👩\u200d👧b", "command": "italic", "start": 1, "end": 3}), "ZWJ family split -> -32602")
+        check(rejected("format_selection", {"text": "a🇯🇵b", "command": "bold", "target": "🇯"}), "target splitting a flag -> -32602")
+
         print("[apply_ansi_color]")
         payload, is_error, _ = client.call("apply_ansi_color", {"text": "警告メッセージ", "foreground": "red", "bold": True})
         check(not is_error and "\x1b[" in payload["text"], "result text contains a real ESC byte (0x1B)", repr(payload.get("text")))

@@ -47,12 +47,14 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          VER="${TAG#v}"
-          VER_CORE="${VER%%-*}"   # CFBundleShortVersionString must be numeric: 0.3.0-rc.1 -> 0.3.0
-          if ! [[ "$VER_CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag must look like vMAJOR.MINOR.PATCH[-pre]; got $TAG"
+          # Same whole-tag rule in every job (macos / android / release).
+          TAG_RE='^v([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
+          if ! [[ "$TAG" =~ $TAG_RE ]]; then
+            echo "::error::Tag must be vMAJOR.MINOR.PATCH[-pre.release] (MINOR/PATCH < 100, pre-release [0-9A-Za-z.] only); got $TAG"
             exit 1
           fi
+          # CFBundleShortVersionString must be numeric: v0.3.0-rc.1 -> 0.3.0
+          VER_CORE="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
           (cd macos && VERSION="$VER_CORE" BUILD_NUMBER="$BUILD_NUMBER" ./scripts/build-app.sh)
           codesign --verify --deep --strict "macos/dist/Discord Editor.app"
           mkdir -p release-artifacts
@@ -123,12 +125,13 @@ jobs:
           chmod +x android/gradlew
           VERSION_ARGS=()
           if [[ "$REF" == refs/tags/v* ]]; then
-            VER="${TAG#v}"
-            VER_CORE="${VER%%-*}"
-            if ! [[ "$VER_CORE" =~ ^([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})$ ]]; then
-              echo "::error::Tag must look like vMAJOR.MINOR.PATCH[-pre] with MINOR/PATCH < 100; got $TAG"
+            # Same whole-tag rule in every job (macos / android / release).
+            TAG_RE='^v([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
+            if ! [[ "$TAG" =~ $TAG_RE ]]; then
+              echo "::error::Tag must be vMAJOR.MINOR.PATCH[-pre.release] (MINOR/PATCH < 100, pre-release [0-9A-Za-z.] only); got $TAG"
               exit 1
             fi
+            VER="${TAG#v}"
             # versionCode = MAJOR*10000 + MINOR*100 + PATCH (0.2.0 -> 200). A pre-release shares the code of its final version.
             VCODE=$(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))
             if [ "$VCODE" -lt 1 ]; then VCODE=1; fi
@@ -169,6 +172,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Validate tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Same whole-tag rule in every job (macos / android / release).
+          TAG_RE='^v([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'
+          if ! [[ "$TAG" =~ $TAG_RE ]]; then
+            echo "::error::Tag must be vMAJOR.MINOR.PATCH[-pre.release] (MINOR/PATCH < 100, pre-release [0-9A-Za-z.] only); got $TAG"
+            exit 1
+          fi
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -224,7 +239,8 @@ jobs:
 
           `DiscordEditorMCP` はローカルの stdio で動く MCP サーバーです（ネットワーク通信なし）。設定方法は同梱の `README-MCP.txt` と [docs/MCP.md](https://github.com/__REPO__/blob/__TAG__/docs/MCP.md) を参照してください。
           NOTES
-          sed -e "s/__TAG__/${TAG}/g" -e "s#__REPO__#${GITHUB_REPOSITORY}#g" notes.template.md > notes.md
+          # Literal replacement (no regex / sed metacharacters involved).
+          python3 -c 'import os, pathlib; t = pathlib.Path("notes.template.md").read_text(encoding="utf-8"); pathlib.Path("notes.md").write_text(t.replace("__TAG__", os.environ["TAG"]).replace("__REPO__", os.environ["GITHUB_REPOSITORY"]), encoding="utf-8")'
           cat notes.md
 
       - name: Create or update the release
