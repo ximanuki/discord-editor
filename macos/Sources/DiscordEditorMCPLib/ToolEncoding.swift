@@ -23,6 +23,8 @@ extension DiscordEditorTools {
             guard e <= Int64(length) else {
                 throw MCPToolFailure("選択範囲がテキストの外です: end=\(e)、テキスト長は UTF-16 で \(length) です。 / Selection end \(e) is past the text length \(length) (UTF-16 code units).")
             }
+            try requireGraphemeBoundary(Int(s), name: start != nil ? "start" : "end", in: ns)
+            if e != s { try requireGraphemeBoundary(Int(e), name: "end", in: ns) }
             return EditorSelection(location: Int(s), length: Int(e - s))
         }
         if let target {
@@ -44,19 +46,41 @@ extension DiscordEditorTools {
                 guard occurrence <= Int64(matches.count) else {
                     throw MCPToolFailure("target \"\(target)\" は \(matches.count) 箇所しかありません（occurrence=\(occurrence)）。 / only \(matches.count) occurrence(s).")
                 }
-                return EditorSelection(matches[Int(occurrence) - 1])
+                return try graphemeAligned(matches[Int(occurrence) - 1], target: target, in: ns)
             }
             guard matches.count == 1 else {
                 let offsets = matches.map { "\($0.location)" }.joined(separator: ", ")
                 throw MCPToolFailure("target \"\(target)\" が \(matches.count) 箇所（UTF-16 開始位置: \(offsets)）にあり、どれか決められません。occurrence（1 始まり）か start/end で指定してください。テキストは変更していません。 / ambiguous target; pass occurrence or start/end.")
             }
-            return EditorSelection(matches[0])
+            return try graphemeAligned(matches[0], target: target, in: ns)
         }
         if occurrence != nil { throw MCPInvalidParams("'occurrence' needs 'target'") }
         switch defaultSelection {
         case .wholeText: return EditorSelection(location: 0, length: length)
         case .caretAtEnd: return .caret(length)
         }
+    }
+
+    /// Rejects a UTF-16 offset that falls inside a surrogate pair or a grapheme cluster (combining marks,
+    /// ZWJ sequences, flags, CRLF). Passing it on would let Core split the cluster and emit U+FFFD.
+    static func requireGraphemeBoundary(_ position: Int, name: String, in ns: NSString) throws {
+        guard position > 0, position < ns.length else { return }
+        let cluster = ns.rangeOfComposedCharacterSequence(at: position)
+        guard cluster.location != position else { return }
+        let before = cluster.location
+        let after = cluster.location + cluster.length
+        let character = ns.substring(with: cluster)
+        throw MCPInvalidParams(
+            "'\(name)'=\(position) は文字 \"\(character)\"（UTF-16 \(before)..<\(after)）の途中を指しています。サロゲートペアや結合文字を分断しないよう、境界の \(before) か \(after) を指定してください。絵文字を含む場合は start/end より target 指定をおすすめします。"
+                + " / '\(name)'=\(position) falls inside the character \"\(character)\" (UTF-16 \(before)..<\(after)); use the boundary \(before) or \(after), or pass 'target' instead of offsets for text with emoji."
+        )
+    }
+
+    /// A `target` match must also start and end on grapheme boundaries (e.g. "🇯" inside the flag "🇯🇵").
+    static func graphemeAligned(_ range: NSRange, target: String, in ns: NSString) throws -> EditorSelection {
+        try requireGraphemeBoundary(range.location, name: "target start", in: ns)
+        try requireGraphemeBoundary(range.location + range.length, name: "target end", in: ns)
+        return EditorSelection(range)
     }
 
     static func selectionJSON(_ selection: EditorSelection, in text: String) -> JSONValue {

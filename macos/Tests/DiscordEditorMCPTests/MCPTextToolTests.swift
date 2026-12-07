@@ -209,3 +209,53 @@ struct ParseMarkdownToolTests {
         #expect(result.payload["blockCount"] == JSONValue(MarkdownParser.parse(DemoContent.text).count))
     }
 }
+
+@Suite("UTF-16 offsets must not split surrogate pairs or grapheme clusters")
+struct GraphemeBoundaryTests {
+    let server = makeServer()
+
+    private func code(_ result: (payload: JSONValue, isError: Bool, text: String, response: JSONValue)) -> JSONValue? {
+        result.response["error"]?["code"]
+    }
+
+    @Test func formatSelectionRejectsHalfAnEmoji() {
+        // "a😀b": a=0, 😀=1..<3 (surrogate pair), b=3
+        let half1 = server.callTool("format_selection", ["text": "a😀b", "command": "bold", "start": 1, "end": 2])
+        #expect(code(half1) == .int(-32602))
+        #expect(half1.response["error"]?["message"]?.stringValue?.contains("1..<3") == true)
+        #expect(code(server.callTool("format_selection", ["text": "a😀b", "command": "bold", "start": 2, "end": 3])) == .int(-32602))
+        let whole = server.callTool("format_selection", ["text": "a😀b", "command": "bold", "start": 1, "end": 3])
+        #expect(!whole.isError)
+        #expect(whole.payload["text"] == "a**😀**b")
+    }
+
+    @Test func applyANSIColorRejectsHalfAnEmoji() {
+        #expect(code(server.callTool("apply_ansi_color", ["text": "a😀b", "foreground": "red", "start": 2, "end": 4])) == .int(-32602))
+    }
+
+    @Test func formatTimestampRejectsCaretInsideAnEmoji() {
+        #expect(code(server.callTool("format_timestamp", ["unix": 0, "text": "a😀b", "start": 2])) == .int(-32602))
+        let after = server.callTool("format_timestamp", ["unix": 0, "text": "a😀b", "start": 3])
+        #expect(!after.isError)
+        #expect(after.payload["text"] == "a😀<t:0:F>b")
+    }
+
+    @Test func flagsZWJAndCombiningSequencesAreOneCluster() {
+        // 🇯🇵 = 1..<5 (two regional indicators); 3 is a surrogate boundary but inside the flag.
+        #expect(code(server.callTool("format_selection", ["text": "a🇯🇵b", "command": "bold", "start": 3])) == .int(-32602))
+        #expect(code(server.callTool("format_timestamp", ["unix": 0, "text": "a🇯🇵b", "start": 3])) == .int(-32602))
+        // 👨‍👩‍👧 (ZWJ family) = 1..<9; 3 is after the first person.
+        #expect(code(server.callTool("format_selection", ["text": "a👨‍👩‍👧b", "command": "italic", "start": 1, "end": 3])) == .int(-32602))
+        // が = か + U+3099 (combining voiced mark), 1..<3.
+        #expect(code(server.callTool("format_selection", ["text": "aか\u{3099}b", "command": "bold", "start": 1, "end": 2])) == .int(-32602))
+        let flag = server.callTool("format_selection", ["text": "a🇯🇵b", "command": "bold", "start": 1, "end": 5])
+        #expect(flag.payload["text"] == "a**🇯🇵**b")
+    }
+
+    @Test func targetMatchesMustAlsoBeWholeClusters() {
+        // A lone regional indicator matches literally inside the flag but would split it.
+        #expect(code(server.callTool("format_selection", ["text": "a🇯🇵b", "command": "bold", "target": "🇯"])) == .int(-32602))
+        let emoji = server.callTool("format_selection", ["text": "a😀b", "command": "spoiler", "target": "😀"])
+        #expect(emoji.payload["text"] == "a||😀||b")
+    }
+}

@@ -13,7 +13,7 @@
 
 | 観点 | 内容 |
 | --- | --- |
-| 挙動の一致 | 入れ子の装飾解除（`**__x__**` の太字だけを外すと `__x__` が残る）、サロゲートペアを割らない選択範囲、CRLF・`U+2028` の正規化、ANSI SGR の生成と解析、日時 7 形式の日本語表示は、すべて `DiscordEditorCore` の 125 件の単体テストで固定済みです。同じコードを呼べば、アプリと MCP の結果が食い違いません。 |
+| 挙動の一致 | 入れ子の装飾解除（`**__x__**` の太字だけを外すと `__x__` が残る）、CRLF・`U+2028` の正規化、ANSI SGR の生成と解析、日時 7 形式の日本語表示は、すべて `DiscordEditorCore` の 125 件の単体テストで固定済みです。同じコードを呼べば、アプリと MCP の結果が食い違いません。ただし MCP では呼び出し側が UTF-16 の位置を直接指定できるため、サロゲートペアや書記素クラスタ（絵文字・国旗・ZWJ 結合・結合文字）の途中を指す `start` / `end` / `target` は、Core に渡す前に MCP 側で JSON-RPC エラー `-32602` として拒否します（4 章「共通: 選択範囲の指定」）。 |
 | データの共有 | `LibraryStore`（一時ファイル経由の原子的書き込み、ISO 8601 の日付、`sortedKeys` の整形）を共有するため、`library.json` の差分がゼロになります。 |
 | GUI と分離 | `macos/Package.swift` に `DiscordEditorMCPLib`（ライブラリ）と `DiscordEditorMCP`（実行ファイル）を独立したターゲットとして追加しました。依存先は `DiscordEditorCore` だけで、SwiftUI / AppKit のアプリ本体 `DiscordEditorApp` のソースと設定には手を加えていません。 |
 | オフライン・依存ゼロ | 外部パッケージを追加していません（`dependencies` は空のまま）。JSON-RPC と JSON Schema は Foundation だけで実装しています。 |
@@ -26,6 +26,8 @@
 ---
 
 ## 2. 起動方法
+
+動作環境: **macOS 14 以降**（`macos/Package.swift` の `.macOS(.v14)`）。配布しているビルド済みバイナリは Apple Silicon（arm64）用です。
 
 ```text
 DiscordEditorMCP [--library <path>] [--version] [--help]
@@ -113,7 +115,7 @@ macOS アプリは起動時に `library.json` を 1 回だけ読み込み、以�
 | 不正な JSON | `-32700` Parse error（`id: null`） | 行が JSON として読めない |
 | 不正なリクエスト | `-32600` Invalid Request | `jsonrpc` が `"2.0"` でない、`id` が `null`、メッセージがオブジェクトでない |
 | 未対応のメソッド | `-32601` Method not found | `resources/list` など |
-| 引数の誤り | `-32602` Invalid params | 必須引数がない、型が違う、未定義の引数名、`enum` 外の値、UUID・ISO 8601・タイムゾーンの書式違い、`start > end`、`unix` と `preset` の同時指定、`link` に `url` がない、http(s) 以外の URL |
+| 引数の誤り | `-32602` Invalid params | 必須引数がない、型が違う、未定義の引数名、`enum` 外の値、UUID・ISO 8601・タイムゾーンの書式違い、`start > end`、`start` / `end` / `target` がサロゲートペアや書記素クラスタの途中を指す、`unix` と `preset` の同時指定、`link` に `url` がない、http(s) 以外の URL |
 | 実行できない | `isError: true`（本文に日本語＋英語の理由） | `target` が見つからない・複数ある、`end` がテキスト長を超える、`library.json` が壊れている・`schemaVersion` が新しい、指定した `id` がない |
 
 ---
@@ -128,6 +130,8 @@ macOS アプリは起動時に `library.json` を 1 回だけ読み込み、以�
 | `end` | integer ≥ 0 | 選択終了位置（この位置は含みません）。省略すると `start` の位置のキャレットになります。 |
 | `target` | string | この文字列と完全一致する範囲を選びます。`start` / `end` とは同時に使えません。 |
 | `occurrence` | integer ≥ 1 | `target` が複数あるときに何番目を選ぶか（1 始まり）。 |
+
+`start` / `end` がサロゲートペアや書記素クラスタの途中を指す場合（例: `"a😀b"` の `start: 2`、`"a🇯🇵b"` の `start: 3`）は、`U+FFFD` に壊したり近い境界へ丸めたりせず、JSON-RPC エラー `-32602` で拒否します。エラー文には、その文字の正しい境界（例: `1..<3` なら `1` か `3`）を日本語と英語で示します。`target` が一致した範囲も同じ検査をします（`"🇯"` だけを `"a🇯🇵b"` から選ぶ指定は拒否）。絵文字を含むテキストでは、位置を計算するより `target` で指定するほうが安全です。
 
 どれも省略した場合、`format_selection` と `apply_ansi_color` はテキスト全体を、`format_timestamp` はテキスト末尾のキャレットを対象にします。`target` が複数見つかり `occurrence` もない場合は、候補の開始位置を添えて `isError: true` を返します。
 
@@ -330,6 +334,6 @@ Discord Markdown を構造化 JSON にし（`MarkdownParser.parse`）、文字�
 
 | 検証 | コマンド | 内容 |
 | --- | --- | --- |
-| 単体テスト | `cd macos && swift test` | `DiscordEditorMCPTests` 40 件（プロトコル、エラーコード、7 ツール、Core との一致、破損ファイルの非破壊、CLI 引数）。既存の `DiscordEditorCoreTests` 125 件と合わせて実行されます |
+| 単体テスト | `cd macos && swift test` | `DiscordEditorMCPTests` 45 件（プロトコル、エラーコード、7 ツール、Core との一致、書記素境界の拒否、破損ファイルの非破壊、CLI 引数）。既存の `DiscordEditorCoreTests` 125 件と合わせて実行されます |
 | 実プロセス E2E | `python3 macos/scripts/mcp-e2e.py` | release ビルドの実行ファイルを子プロセスで起動し、実際の stdio パイプで `initialize` → `notifications/initialized` → `ping` → `tools/list` → 7 ツール → 破損ファイルの非破壊確認までを順に検証します。CI の macOS ジョブでも毎回実行します |
 | Android 互換 | `cd android && ./gradlew :core:test` | MCP が書いた `library.json`（`android/core/src/test/resources/mcp-library-v1.json`）を `LibraryCodec` で読み、再エンコードしてバイト単位で一致することを確認します |

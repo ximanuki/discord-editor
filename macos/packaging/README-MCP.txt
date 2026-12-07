@@ -61,6 +61,8 @@ library_delete     delete one entry (atomic write)
 
 Offsets (start / end) are UTF-16 code units, the same as JavaScript string indices.
 start / end は UTF-16 単位（JavaScript の文字列インデックスと同じ）です。
+Offsets inside an emoji or other grapheme cluster are rejected with JSON-RPC -32602.
+絵文字などの文字の途中を指す start / end は -32602 エラーで拒否します（target 指定が安全です）。
 
 4. library.json
 ---------------
