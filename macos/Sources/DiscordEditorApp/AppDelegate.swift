@@ -108,6 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationWillTerminate(_ notification: Notification) {
         store.flushSave()
+        store.stopWatchingLibrary()
     }
 
     func windowWillClose(_ notification: Notification) {

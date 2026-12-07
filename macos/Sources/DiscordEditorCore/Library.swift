@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A persisted draft or reusable template (shared schema with the Android app).
@@ -218,20 +219,49 @@ public struct LibraryStore: Sendable {
 
     public var exists: Bool { FileManager.default.fileExists(atPath: fileURL.path) }
 
+    /// Computes a deterministic SHA-256 hex digest of raw `library.json` bytes.
+    public static func contentDigest(of data: Data) -> String {
+        SHA256.hash(data: data).map { byte in
+            let hex = String(byte, radix: 16)
+            return hex.count == 1 ? "0" + hex : hex
+        }.joined()
+    }
+
+    public func loadWithData() throws -> (library: Library, data: Data) {
+        let data = try Data(contentsOf: fileURL)
+        return (try Self.decode(data), data)
+    }
+
     public func load() throws -> Library {
-        try Self.decode(Data(contentsOf: fileURL))
+        try loadWithData().library
+    }
+
+    /// Loads the library and raw bytes, seeding the starter templates only when the file does not exist yet.
+    public func loadOrSeedWithData(now: Date = Date()) throws -> (library: Library, data: Data) {
+        if exists { return try loadWithData() }
+        let library = Library.seeded(now: now)
+        let data = try saveReturningData(library)
+        return (library, data)
     }
 
     /// Loads the library, seeding the starter templates only when the file does not exist yet.
     public func loadOrSeed(now: Date = Date()) throws -> Library {
-        if exists { return try load() }
-        let library = Library.seeded(now: now)
-        try save(library)
-        return library
+        try loadOrSeedWithData(now: now).library
+    }
+
+    public func saveEncodedData(_ data: Data) throws {
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: fileURL, options: .atomic)
+    }
+
+    @discardableResult
+    public func saveReturningData(_ library: Library) throws -> Data {
+        let data = try Self.encode(library)
+        try saveEncodedData(data)
+        return data
     }
 
     public func save(_ library: Library) throws {
-        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Self.encode(library).write(to: fileURL, options: .atomic)
+        _ = try saveReturningData(library)
     }
 }

@@ -13,9 +13,9 @@
 
 | 観点 | 内容 |
 | --- | --- |
-| 挙動の一致 | 入れ子の装飾解除（`**__x__**` の太字だけを外すと `__x__` が残る）、CRLF・`U+2028` の正規化、ANSI SGR の生成と解析、日時 7 形式の日本語表示は、すべて `DiscordEditorCore` の 125 件の単体テストで固定済みです。同じコードを呼べば、アプリと MCP の結果が食い違いません。ただし MCP では呼び出し側が UTF-16 の位置を直接指定できるため、サロゲートペアや書記素クラスタ（絵文字・国旗・ZWJ 結合・結合文字）の途中を指す `start` / `end` / `target` は、Core に渡す前に MCP 側で JSON-RPC エラー `-32602` として拒否します（4 章「共通: 選択範囲の指定」）。 |
+| 挙動の一致 | 入れ子の装飾解除（`**__x__**` の太字だけを外すと `__x__` が残る）、CRLF・`U+2028` の正規化、ANSI SGR の生成と解析、日時 7 形式の日本語表示は、すべて `DiscordEditorCore` の 140 件の単体テストで固定済みです。同じコードを呼べば、アプリと MCP の結果が食い違いません。ただし MCP では呼び出し側が UTF-16 の位置を直接指定できるため、サロゲートペアや書記素クラスタ（絵文字・国旗・ZWJ 結合・結合文字）の途中を指す `start` / `end` / `target` は、Core に渡す前に MCP 側で JSON-RPC エラー `-32602` として拒否します（4 章「共通: 選択範囲の指定」）。 |
 | データの共有 | `LibraryStore`（一時ファイル経由の原子的書き込み、ISO 8601 の日付、`sortedKeys` の整形）を共有するため、`library.json` の差分がゼロになります。 |
-| GUI と分離 | `macos/Package.swift` に `DiscordEditorMCPLib`（ライブラリ）と `DiscordEditorMCP`（実行ファイル）を独立したターゲットとして追加しました。依存先は `DiscordEditorCore` だけで、SwiftUI / AppKit のアプリ本体 `DiscordEditorApp` のソースと設定には手を加えていません。 |
+| GUI と分離 | `macos/Package.swift` に `DiscordEditorMCPLib`（ライブラリ）と `DiscordEditorMCP`（実行ファイル）を独立したターゲットとして追加しました。依存先は `DiscordEditorCore` だけで、SwiftUI / AppKit の GUI には依存しません。 |
 | オフライン・依存ゼロ | 外部パッケージを追加していません（`dependencies` は空のまま）。JSON-RPC と JSON Schema は Foundation だけで実装しています。 |
 | 検証のしやすさ | プロトコル処理は `MCPServer.handle(line:)` という入出力から独立した関数なので、プロセスを起動せずに単体テストできます（`DiscordEditorMCPTests`）。実プロセスの stdio は `macos/scripts/mcp-e2e.py` で検証します。 |
 
@@ -79,9 +79,13 @@ Claude Desktop（`~/Library/Application Support/Claude/claude_desktop_config.jso
 claude mcp add discord-editor -- /Users/YOU/bin/DiscordEditorMCP
 ```
 
-### macOS アプリと同じ `library.json` を使うときの注意
+### macOS アプリと同じ `library.json` を同時に使うときの挙動
 
-macOS アプリは起動時に `library.json` を 1 回だけ読み込み、以後はメモリ上の内容を保存します。アプリを開いたまま MCP からライブラリを書き換えると、アプリ側の次の保存で MCP の変更が上書きされます。MCP から下書きを保存・削除するときは、アプリを終了しておくか、`--library` で別のファイルを指定してください。
+起動中の macOS アプリは `library.json`（親ディレクトリとファイル本体）を監視しており、`DiscordEditorMCP` の `library_save` / `library_delete` や外部からの原子的置換を自動的に再読み込みします（アプリのアクティブ化時にも念のため再確認します）。
+
+- **未保存の編集がないとき**: MCP からの追加・更新・削除がそのままアプリへ反映されます。表示中の下書きが削除された場合は、残っている別項目へ安全に切り替わります。
+- **編集中（未保存・IME 変換中）のとき**: 入力中のテキストは上書きせず保持したまま、他項目の追加・更新・削除だけをメモリへ統合するため、次の自動保存で MCP 側の追加分が消えることはありません。同じ下書きが両側で同時に書き換わった場合は、アプリで入力中の内容を優先します。
+- **検証や試行のとき**: 実際の下書きに触れずに試したい場合は、これまでどおり `--library` で別のファイルを指定してください（アプリの `--demo` モードは監視も読み書きも行いません）。
 
 ---
 
@@ -334,6 +338,6 @@ Discord Markdown を構造化 JSON にし（`MarkdownParser.parse`）、文字�
 
 | 検証 | コマンド | 内容 |
 | --- | --- | --- |
-| 単体テスト | `cd macos && swift test` | `DiscordEditorMCPTests` 45 件（プロトコル、エラーコード、7 ツール、Core との一致、書記素境界の拒否、破損ファイルの非破壊、CLI 引数）。既存の `DiscordEditorCoreTests` 125 件と合わせて実行されます |
+| 単体テスト | `cd macos && swift test` | `DiscordEditorMCPTests` 46 件（プロトコル、エラーコード、7 ツール、Core との一致、書記素境界の拒否、破損ファイルの非破壊、CLI 引数、ライブ再読み込み連携）。既存の `DiscordEditorCoreTests` 140 件と合わせて実行されます |
 | 実プロセス E2E | `python3 macos/scripts/mcp-e2e.py` | release ビルドの実行ファイルを子プロセスで起動し、実際の stdio パイプで `initialize` → `notifications/initialized` → `ping` → `tools/list` → 7 ツール → 破損ファイルの非破壊確認までを順に検証します。CI の macOS ジョブでも毎回実行します |
 | Android 互換 | `cd android && ./gradlew :core:test` | MCP が書いた `library.json`（`android/core/src/test/resources/mcp-library-v1.json`）を `LibraryCodec` で読み、再エンコードしてバイト単位で一致することを確認します |
