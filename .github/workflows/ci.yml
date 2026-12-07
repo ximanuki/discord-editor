@@ -1,8 +1,13 @@
 name: CI
 
+# Pushes to main and pull requests run the tests and builds.
+# Pushing a SemVer tag (vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N) additionally packages
+# the macOS app, the macOS MCP server and the Android APK and publishes them as a GitHub Release.
 on:
   push:
     branches: [main]
+    tags:
+      - 'v*'
   pull_request:
 
 permissions:
@@ -10,7 +15,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a tag (release) build half-way.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   macos:
@@ -30,6 +36,56 @@ jobs:
 
       - name: Test and release build
         run: cd macos && swift test && swift build -c release
+
+      - name: MCP server end-to-end (real stdio client)
+        run: python3 macos/scripts/mcp-e2e.py --binary macos/.build/release/DiscordEditorMCP
+
+      - name: Package macOS app and MCP server
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          VER_CORE="${VER%%-*}"   # CFBundleShortVersionString must be numeric: 0.3.0-rc.1 -> 0.3.0
+          if ! [[ "$VER_CORE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag must look like vMAJOR.MINOR.PATCH[-pre]; got $TAG"
+            exit 1
+          fi
+          (cd macos && VERSION="$VER_CORE" BUILD_NUMBER="$BUILD_NUMBER" ./scripts/build-app.sh)
+          codesign --verify --deep --strict "macos/dist/Discord Editor.app"
+          mkdir -p release-artifacts
+          ditto -c -k --sequesterRsrc --keepParent "macos/dist/Discord Editor.app" "release-artifacts/discord-editor-macos-${TAG}.zip"
+
+          BIN_DIR="$(cd macos && swift build -c release --show-bin-path)"
+          STAGE="$RUNNER_TEMP/discord-editor-mcp-macos-${TAG}"
+          rm -rf "$STAGE" && mkdir -p "$STAGE"
+          cp "$BIN_DIR/DiscordEditorMCP" "$STAGE/DiscordEditorMCP"
+          codesign --force --sign - "$STAGE/DiscordEditorMCP"
+          codesign --verify --strict "$STAGE/DiscordEditorMCP"
+          cp macos/packaging/README-MCP.txt "$STAGE/README-MCP.txt"
+          cp LICENSE "$STAGE/LICENSE"
+          ditto -c -k --keepParent "$STAGE" "release-artifacts/discord-editor-mcp-macos-${TAG}.zip"
+
+          # Re-extract both archives and verify the signatures survived.
+          CHECK="$RUNNER_TEMP/release-check"
+          rm -rf "$CHECK" && mkdir -p "$CHECK/app" "$CHECK/mcp"
+          ditto -x -k "release-artifacts/discord-editor-macos-${TAG}.zip" "$CHECK/app"
+          codesign --verify --deep --strict "$CHECK/app/Discord Editor.app"
+          ditto -x -k "release-artifacts/discord-editor-mcp-macos-${TAG}.zip" "$CHECK/mcp"
+          codesign --verify --strict "$CHECK/mcp/discord-editor-mcp-macos-${TAG}/DiscordEditorMCP"
+          "$CHECK/mcp/discord-editor-mcp-macos-${TAG}/DiscordEditorMCP" --version
+          ls -la release-artifacts
+
+      - name: Upload macOS release artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 7
 
   android:
     name: Android (Kotlin / Compose)
@@ -59,6 +115,137 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Test, lint and assemble
+        env:
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           chmod +x android/gradlew
-          cd android && ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+          VERSION_ARGS=()
+          if [[ "$REF" == refs/tags/v* ]]; then
+            VER="${TAG#v}"
+            VER_CORE="${VER%%-*}"
+            if ! [[ "$VER_CORE" =~ ^([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})$ ]]; then
+              echo "::error::Tag must look like vMAJOR.MINOR.PATCH[-pre] with MINOR/PATCH < 100; got $TAG"
+              exit 1
+            fi
+            # versionCode = MAJOR*10000 + MINOR*100 + PATCH (0.2.0 -> 200). A pre-release shares the code of its final version.
+            VCODE=$(( 10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]} ))
+            if [ "$VCODE" -lt 1 ]; then VCODE=1; fi
+            echo "versionName=$VER versionCode=$VCODE"
+            VERSION_ARGS=(-PversionName="$VER" -PversionCode="$VCODE")
+          fi
+          cd android && ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"}
+
+      - name: Verify and stage the APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          "$SDK_ROOT/build-tools/36.1.0/apksigner" verify --print-certs "$APK"
+          "$SDK_ROOT/build-tools/36.1.0/aapt2" dump badging "$APK" | head -n 1
+          mkdir -p release-artifacts
+          cp "$APK" "release-artifacts/discord-editor-android-${TAG}.apk"
+          ls -la release-artifacts
+
+      - name: Upload Android release artifact
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: release-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: GitHub Release
+    needs: [macos, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd release-artifacts
+          for f in "discord-editor-macos-${TAG}.zip" "discord-editor-mcp-macos-${TAG}.zip" "discord-editor-android-${TAG}.apk"; do
+            [ -s "$f" ] || { echo "::error::missing artifact $f"; exit 1; }
+          done
+          sha256sum "discord-editor-macos-${TAG}.zip" "discord-editor-mcp-macos-${TAG}.zip" "discord-editor-android-${TAG}.apk" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cat > notes.template.md <<'NOTES'
+          ## 配布物 / Downloads
+
+          | ファイル / File | 内容 / Contents |
+          | --- | --- |
+          | `discord-editor-macos-__TAG__.zip` | macOS アプリ（macOS 14 以降・Apple Silicon）/ macOS app (macOS 14+, Apple Silicon) |
+          | `discord-editor-mcp-macos-__TAG__.zip` | macOS 用ローカル MCP サーバー `DiscordEditorMCP`（Apple Silicon・stdio・オフライン）/ Local MCP server for macOS (Apple Silicon) |
+          | `discord-editor-android-__TAG__.apk` | Android アプリ（Android 8.0 以降）/ Android app (Android 8.0+) |
+          | `SHA256SUMS.txt` | 上記ファイルの SHA-256 / SHA-256 checksums (`shasum -a 256 -c SHA256SUMS.txt`) |
+
+          ## macOS: 初回起動（Gatekeeper）/ First launch on macOS
+
+          アプリと MCP サーバーは**アドホック署名**で、Apple の公証（notarization）は受けていません。初回起動時に「開発元を検証できません」と止められた場合は、次のどちらかで開いてください。
+
+          1. Finder で `Discord Editor.app` を右クリック（Control + クリック）→「開く」→ ダイアログで「開く」。
+          2. 内容を確認したうえで、展開したフォルダで隔離属性を外す:
+             - アプリ: `xattr -dr com.apple.quarantine "Discord Editor.app"`
+             - MCP サーバー単体: `xattr -dr com.apple.quarantine DiscordEditorMCP`
+
+          The app and the MCP server are ad-hoc signed and **not notarized**. If Gatekeeper blocks the first launch, right-click the app → **Open**, or remove the quarantine attribute with the `xattr` commands above after reviewing the files.
+
+          ## Android: インストール / Installing on Android
+
+          APK は CI の**デバッグ鍵で署名**されています。Google Play などのストア配布用ではありません。インストールするには、端末の設定でファイルを開くアプリ（ブラウザやファイル管理アプリ）に「提供元不明のアプリ」のインストールを許可してください。別の鍵で署名された版が入っている場合は、いったんアンインストールしてから入れ直してください。
+
+          The APK is signed with a CI **debug key** and is not intended for store distribution. Allow "Install unknown apps" for the app you open it with. If a build signed with a different key is installed, uninstall it first.
+
+          ## MCP サーバー / MCP server
+
+          `DiscordEditorMCP` はローカルの stdio で動く MCP サーバーです（ネットワーク通信なし）。設定方法は同梱の `README-MCP.txt` と [docs/MCP.md](https://github.com/__REPO__/blob/__TAG__/docs/MCP.md) を参照してください。
+          NOTES
+          sed -e "s/__TAG__/${TAG}/g" -e "s#__REPO__#${GITHUB_REPOSITORY}#g" notes.template.md > notes.md
+          cat notes.md
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          FILES=(
+            "release-artifacts/discord-editor-macos-${TAG}.zip"
+            "release-artifacts/discord-editor-mcp-macos-${TAG}.zip"
+            "release-artifacts/discord-editor-android-${TAG}.apk"
+            "release-artifacts/SHA256SUMS.txt"
+          )
+          PRERELEASE=()
+          if [[ "$TAG" == *-* ]]; then PRERELEASE=(--prerelease); fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Re-running the workflow for an existing tag replaces the assets and notes (idempotent).
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+            gh release edit "$TAG" --title "Discord Editor ${TAG}" --notes-file notes.md ${PRERELEASE[@]+"${PRERELEASE[@]}"}
+          else
+            gh release create "$TAG" "${FILES[@]}" --verify-tag --title "Discord Editor ${TAG}" --notes-file notes.md ${PRERELEASE[@]+"${PRERELEASE[@]}"}
+          fi

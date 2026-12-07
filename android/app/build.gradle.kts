@@ -15,8 +15,10 @@ android {
         applicationId = "com.ximanuki.discordeditor"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.2.0"
+        // Release builds pass -PversionName=X.Y.Z[-rc.N] -PversionCode=N (see .github/workflows/ci.yml);
+        // local builds keep the defaults.
+        versionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+        versionName = providers.gradleProperty("versionName").orNull?.takeIf { it.isNotBlank() } ?: "0.2.0"
     }
 
     buildTypes {
