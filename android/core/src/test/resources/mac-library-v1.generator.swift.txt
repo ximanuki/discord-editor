@@ -1,0 +1,17 @@
+import Foundation
+let fixed = Date(timeIntervalSince1970: 1_796_644_800)
+var lib = Library.seeded(now: fixed)
+// make ids deterministic
+let ids = ["0F8E1A2B-3C4D-4E5F-8A9B-0C1D2E3F4A5B", "1A2B3C4D-5E6F-4A7B-8C9D-0E1F2A3B4C5D", "2B3C4D5E-6F7A-4B8C-9D0E-1F2A3B4C5D6E"]
+for i in lib.items.indices { lib.items[i].id = UUID(uuidString: ids[i])! }
+lib.items.append(LibraryEntry(id: UUID(uuidString: "3C4D5E6F-7A8B-4C9D-8E0F-2A3B4C5D6E7F")!, kind: .draft, title: "週末オフ会のお知らせ", content: "# 🎮 告知\n**太字** と ||ネタバレ|| と \u{1B}[31m赤\u{1B}[0m / \"quote\" \\ back https://example.com/a/b", tags: ["告知"], pinned: true, updatedAt: fixed.addingTimeInterval(90)))
+let out = CommandLine.arguments[1]
+try LibraryStore.encode(lib).write(to: URL(fileURLWithPath: out))
+// Decode Kotlin-produced file if given
+if CommandLine.arguments.count > 2 {
+  let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+  let decoded = try LibraryStore.decode(data)
+  print("DECODED_KOTLIN items=\(decoded.items.count) titles=\(decoded.items.map(\.title)) dates=\(decoded.items.map{ $0.updatedAt.timeIntervalSince1970 })")
+  let re = try LibraryStore.encode(decoded)
+  print("REENCODE_EQUAL_TO_KOTLIN_BYTES=\(re == data)")
+}

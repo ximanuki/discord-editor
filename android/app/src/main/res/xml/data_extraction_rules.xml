@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Drafts stay on this device: library.json leaves only through an explicit SAF export. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="library.json" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="library.json" />
+    </device-transfer>
+</data-extraction-rules>

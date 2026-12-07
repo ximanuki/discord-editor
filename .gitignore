@@ -1,0 +1,20 @@
+# macOS / Swift
+macos/.build/
+macos/.swiftpm/
+macos/dist/
+macos/verify/
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+
+# Android
+android/.gradle/
+android/build/
+android/*/build/
+android/dist/
+android/verify/
+android/local.properties
+android/.idea/
+
+# OS
+.DS_Store
