@@ -386,6 +386,8 @@ struct EditorTextView: NSViewRepresentable {
             }
             syncedText = textView.string
             store.editorDidChangeText(textView.string, selection: currentSelection, surface: surface)
+            // Keep documentID synchronized when editorDidChangeText lazily creates a draft from an empty library.
+            documentID = store.activeItemID
             updateFloatingBar()
         }
 

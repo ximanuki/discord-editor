@@ -197,7 +197,7 @@ Discord の入力欄は小さく、お知らせや長文を書いていると記
 
 ```bash
 cd macos
-swift test                    # 単体テスト（Core 125 件 + MCP 45 件）を実行
+swift test                    # 単体テスト（Core 140 件 + MCP 46 件）を実行
 ./scripts/build-app.sh        # macos/dist/Discord Editor.app を作成（アドホック署名、既定バージョン 0.2.0）
 open "dist/Discord Editor.app"
 
@@ -260,7 +260,7 @@ Claude Desktop などへの登録例:
 }
 ```
 
-引数・出力例・エラー仕様は [docs/MCP.md](docs/MCP.md) にまとめています。macOS アプリを開いたまま同じ `library.json` を MCP から書き換えると、アプリ側の次の保存で上書きされます。MCP から保存するときはアプリを終了するか、`--library` で別のファイルを使ってください。
+引数・出力例・エラー仕様は [docs/MCP.md](docs/MCP.md) にまとめています。起動中の macOS アプリは `library.json` の外部変更を自動で再読み込みし、入力中の下書きがある場合は他項目の追加・更新を安全に統合します（実際の下書きに触れずに試したいときは `--library` で別ファイルを指定できます）。
 
 ---
 

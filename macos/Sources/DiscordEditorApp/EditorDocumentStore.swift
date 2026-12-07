@@ -40,6 +40,12 @@ private final class WeakEditor {
     init(_ value: any EditorHandle) { self.value = value }
 }
 
+private final class NotificationToken: @unchecked Sendable {
+    private let token: any NSObjectProtocol
+    init(_ token: any NSObjectProtocol) { self.token = token }
+    deinit { NotificationCenter.default.removeObserver(token) }
+}
+
 /// Single source of truth shared by the main window and the Quick-Compose panel.
 @MainActor
 @Observable
@@ -114,12 +120,15 @@ final class EditorDocumentStore {
     @ObservationIgnored var openMainWindow: (() -> Void)?
     @ObservationIgnored var openQuickPanel: (() -> Void)?
     @ObservationIgnored private let libraryStore: LibraryStore?
+    @ObservationIgnored private let syncSession: LibrarySyncSession
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private let avatarStorage: PreviewAvatarStorage
     @ObservationIgnored private var editors: [EditorSurface: WeakEditor] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var didBecomeActiveObserver: NotificationToken?
     @ObservationIgnored var lastSaveError: String?
+    @ObservationIgnored var lastReloadError: String? { syncSession.lastReloadError }
 
     // MARK: Init
 
@@ -141,29 +150,36 @@ final class EditorDocumentStore {
         previewAvatarImage = avatarStorage.load()
 
         var loaded: Library
+        var initialDiskData: Data?
         do {
-            loaded = try libraryStore.loadOrSeed()
+            let result = try libraryStore.loadOrSeedWithData()
+            loaded = result.library
+            initialDiskData = result.data
         } catch {
             // Keep the unreadable file for the user and continue with a fresh seeded library.
             let backup = libraryStore.fileURL.deletingPathExtension()
                 .appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
             try? FileManager.default.moveItem(at: libraryStore.fileURL, to: backup)
             loaded = Library.seeded()
-            try? libraryStore.save(loaded)
+            initialDiskData = try? libraryStore.saveReturningData(loaded)
         }
+        self.syncSession = LibrarySyncSession(store: libraryStore, isDemo: false, initialDiskData: initialDiskData)
         library = loaded
         if let draft = loaded.items(of: .draft).first {
             activate(draft)
         } else {
             let draft = library.createDraft(title: "はじめての下書き")
+            syncSession.markItemModified(draft.id)
             activate(draft)
             scheduleSave()
         }
+        startWatchingLibrary()
     }
 
     /// In-memory demo store: never reads or writes the user's `library.json`.
     init(demo: Void) {
         self.libraryStore = nil
+        self.syncSession = LibrarySyncSession(store: nil, isDemo: true)
         self.defaults = nil
         self.avatarStorage = PreviewAvatarStorage(directory: nil)
         self.isDemo = true
@@ -200,6 +216,7 @@ final class EditorDocumentStore {
     var activeEditor: (any EditorHandle)? { editor(for: activeSurface) }
 
     var isComposing: Bool { activeEditor?.isComposing ?? false }
+    private var isAnyEditorComposing: Bool { editors.values.contains { $0.value?.isComposing == true } }
 
     func editorDidChangeText(_ newText: String, selection newSelection: EditorSelection, surface: EditorSurface) {
         activeSurface = surface
@@ -207,6 +224,11 @@ final class EditorDocumentStore {
         for (other, box) in editors where other != surface { box.value?.discardComposition() }
         guard newText != text else {
             selection = newSelection
+            // Confirming Japanese IME composition with unchanged text still clears marked text;
+            // flush any deferred dirty changes once composition ends.
+            if !isAnyEditorComposing, syncSession.hasPendingLocalChanges {
+                scheduleSave()
+            }
             return
         }
         text = newText
@@ -214,6 +236,12 @@ final class EditorDocumentStore {
         revealedSpoilers = []
         if let id = activeItemID {
             library.updateContent(id, content: newText, now: now())
+            syncSession.markActiveItemDirty(id)
+        } else if !newText.isEmpty {
+            let draft = library.createDraft(content: newText, now: now())
+            activeItemID = draft.id
+            sidebarTab = .drafts
+            syncSession.markActiveItemDirty(draft.id)
         }
         scheduleSave()
     }
@@ -221,6 +249,9 @@ final class EditorDocumentStore {
     func editorDidChangeSelection(_ newSelection: EditorSelection, surface: EditorSurface) {
         activeSurface = surface
         if selection != newSelection { selection = newSelection }
+        if !isAnyEditorComposing, syncSession.hasPendingLocalChanges, saveTask == nil {
+            scheduleSave()
+        }
     }
 
     // MARK: Commands
@@ -413,6 +444,7 @@ final class EditorDocumentStore {
         // Never let an in-flight IME composition from the previous document commit into the next one.
         for editor in editors.values.compactMap(\.value) { editor.discardComposition() }
         flushPendingContent()
+        syncSession.clearActiveItemDirtyFlag()
         activeItemID = item.id
         text = item.content
         selection = .caret((item.content as NSString).length)
@@ -432,6 +464,7 @@ final class EditorDocumentStore {
         } else {
             item = library.createDraft(now: now())
         }
+        syncSession.markItemModified(item.id)
         searchQuery = ""
         activate(item)
         scheduleSave()
@@ -440,6 +473,7 @@ final class EditorDocumentStore {
 
     func createDraft(fromTemplate id: UUID) {
         guard let draft = library.createDraft(fromTemplate: id, now: now()) else { return }
+        syncSession.markItemModified(draft.id)
         searchQuery = ""
         activate(draft)
         scheduleSave()
@@ -448,6 +482,7 @@ final class EditorDocumentStore {
 
     func duplicate(_ id: UUID) {
         guard let copy = library.duplicate(id, now: now()) else { return }
+        syncSession.markItemModified(copy.id)
         activate(copy)
         scheduleSave()
     }
@@ -458,13 +493,21 @@ final class EditorDocumentStore {
     }
 
     func commitRename() {
-        if let id = renamingItemID { library.rename(id, to: renameText, now: now()) }
+        if let id = renamingItemID {
+            let previousTitle = library.item(id: id)?.title
+            library.rename(id, to: renameText, now: now())
+            if library.item(id: id)?.title != previousTitle {
+                syncSession.markItemModified(id)
+                scheduleSave()
+            }
+        }
         renamingItemID = nil
-        scheduleSave()
     }
 
     func togglePinned(_ id: UUID) {
+        guard library.item(id: id) != nil else { return }
         library.togglePinned(id)
+        syncSession.markItemModified(id)
         scheduleSave()
     }
 
@@ -485,45 +528,144 @@ final class EditorDocumentStore {
     func delete(_ id: UUID) {
         let kind = library.item(id: id)?.kind
         library.delete(id)
+        syncSession.markItemDeleted(id)
         if id == activeItemID {
+            activeItemID = nil
+            syncSession.clearActiveItemDirtyFlag()
             if let next = library.items(of: kind ?? .draft).first ?? library.items(of: .draft).first {
                 activate(next)
             } else {
                 let draft = library.createDraft(now: now())
+                syncSession.markItemModified(draft.id)
                 activate(draft)
             }
         }
         scheduleSave()
     }
 
+    // MARK: Live Reload
+
+    func startWatchingLibrary() {
+        guard !isDemo else { return }
+        syncSession.startWatching { [weak self] in
+            self?.reloadFromDiskIfNeeded()
+        }
+        if didBecomeActiveObserver == nil {
+            let observer = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    _ = self?.reloadFromDiskIfNeeded()
+                }
+            }
+            didBecomeActiveObserver = NotificationToken(observer)
+        }
+    }
+
+    func stopWatchingLibrary() {
+        syncSession.stopWatching()
+        didBecomeActiveObserver = nil
+    }
+
+    @discardableResult
+    func reloadFromDiskIfNeeded(scheduleSaveIfDiverged: Bool = true) -> Bool {
+        guard !isDemo else { return false }
+        let previousActiveKind = activeItem?.kind
+        let snapshot = LibrarySyncSession.EditorSnapshot(
+            library: library,
+            selectedItemID: activeItemID,
+            activeContent: text,
+            isComposing: isAnyEditorComposing
+        )
+        guard case .applied(let outcome) = syncSession.reloadIfNeeded(current: snapshot) else {
+            return false
+        }
+        applyExternalReload(outcome, previousActiveKind: previousActiveKind, scheduleSaveIfDiverged: scheduleSaveIfDiverged)
+        return true
+    }
+
+    private func applyExternalReload(_ outcome: LibraryReloadOutcome, previousActiveKind: LibraryEntry.Kind?, scheduleSaveIfDiverged: Bool) {
+        if outcome.libraryChanged {
+            library = outcome.library
+        }
+        if outcome.selectionChanged {
+            for editor in editors.values.compactMap(\.value) { editor.discardComposition() }
+            activeItemID = outcome.selectedItemID
+            text = outcome.activeContent
+            selection = .caret((outcome.activeContent as NSString).length)
+            revealedSpoilers = []
+            if let nextID = outcome.selectedItemID, let nextItem = outcome.library.item(id: nextID) {
+                sidebarTab = nextItem.kind == .draft ? .drafts : .templates
+            }
+        } else {
+            if outcome.activeContentChanged {
+                text = outcome.activeContent
+                selection = selection.clamped(toLength: (outcome.activeContent as NSString).length)
+                revealedSpoilers = []
+            }
+            if let activeID = outcome.selectedItemID,
+               let newKind = outcome.library.item(id: activeID)?.kind,
+               let previousActiveKind,
+               newKind != previousActiveKind {
+                sidebarTab = newKind == .draft ? .drafts : .templates
+            }
+        }
+        if let pending = pendingDeleteItem {
+            pendingDeleteItem = outcome.library.item(id: pending.id)
+        }
+        if let renamingID = renamingItemID, outcome.library.item(id: renamingID) == nil {
+            renamingItemID = nil
+        }
+        if scheduleSaveIfDiverged, outcome.needsSaveToPersistLocalChanges, !isAnyEditorComposing {
+            scheduleSave()
+        }
+    }
+
     // MARK: Persistence
 
     private func flushPendingContent() {
-        if let id = activeItemID { library.updateContent(id, content: text, now: now()) }
+        if let id = activeItemID, let item = library.item(id: id), item.content != text {
+            library.updateContent(id, content: text, now: now())
+            syncSession.markItemModified(id)
+        }
     }
 
     func scheduleSave() {
-        guard libraryStore != nil else { return }
+        guard !isDemo, libraryStore != nil else { return }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            self?.saveNow()
+            self?.saveNow(isFlush: false)
         }
     }
 
-    /// Writes immediately (app termination / window close).
+    /// Writes immediately (app termination / window close) only when there are pending local changes.
     func flushSave() {
+        let hadScheduledSave = (saveTask != nil)
         saveTask?.cancel()
         saveTask = nil
         flushPendingContent()
-        saveNow()
+        guard hadScheduledSave || syncSession.hasPendingLocalChanges else { return }
+        saveNow(isFlush: true)
     }
 
-    private func saveNow() {
-        guard let libraryStore else { return }
+    private func saveNow(isFlush: Bool) {
+        guard !isDemo, libraryStore != nil else { return }
+        saveTask = nil
+        // Defer background autosave while IME is actively composing so dirty protection is never cleared mid-conversion.
+        if !isFlush, isAnyEditorComposing {
+            if let id = activeItemID {
+                syncSession.markActiveItemDirty(id)
+            }
+            return
+        }
+        // Merge any external additions/updates written faster than the watcher debounce before saving.
+        _ = reloadFromDiskIfNeeded(scheduleSaveIfDiverged: false)
         do {
-            try libraryStore.save(library)
+            try syncSession.save(library, keepActiveItemDirty: isAnyEditorComposing ? activeItemID : nil)
             lastSaveError = nil
         } catch {
             lastSaveError = error.localizedDescription

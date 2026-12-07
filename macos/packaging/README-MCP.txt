@@ -72,13 +72,15 @@ Resolution order / 参照先の優先順位:
 
 - library_list never creates or rewrites the file.
 - A corrupted file or a newer schemaVersion is reported as an error and left untouched.
-- The macOS app keeps the library in memory while it is open and saves its own copy on the
-  next edit. Quit the app (or use --library with a separate file) before editing the library
-  from MCP, so neither side overwrites the other.
+- The running macOS app watches library.json and automatically reloads external changes from
+  MCP (preserving unsaved local edits in the active draft while merging external changes to
+  other items). Use --library with a separate file if you want to experiment without touching
+  your real drafts.
 - library_list はファイルを作成・変更しません。壊れたファイルや新しい schemaVersion は
   エラーとして報告し、上書きしません。
-- macOS アプリは起動中ライブラリをメモリに保持し、次の編集時に自分の内容で保存します。
-  MCP からライブラリを書き換えるときは、アプリを終了しておくか --library で別ファイルを使ってください。
+- 起動中の macOS アプリは library.json を監視しており、MCP からの追加・更新・削除を
+  自動で再読み込みします（入力中の下書きがある場合はローカル編集を保持しつつ他項目を統合）。
+  実際の下書きに触れずに試したいときは --library で別ファイルを指定してください。
 
 Full documentation: docs/MCP.md in the source repository.
 詳しい仕様はソースリポジトリの docs/MCP.md を参照してください。
