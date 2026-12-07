@@ -9,7 +9,7 @@ APP_NAME="Discord Editor"
 APP_DIR="$DIST_DIR/$APP_NAME.app"
 EXECUTABLE="DiscordEditorApp"
 BUNDLE_ID="local.discord-editor.DiscordEditor"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 
 echo "==> swift build -c release"
@@ -55,7 +55,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticTermination</key><false/>
-  <key>NSHumanReadableCopyright</key><string>Discord Editor — Phase 1 (macOS)</string>
+  <key>NSHumanReadableCopyright</key><string>MIT License © 2026 ximanuki</string>
 </dict>
 </plist>
 PLIST
